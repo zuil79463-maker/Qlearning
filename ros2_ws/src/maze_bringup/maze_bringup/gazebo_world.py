@@ -10,6 +10,8 @@ from ament_index_python.packages import get_package_share_directory
 import xacro
 
 from .map_tools import load_maze
+from .historical_theme import (DELIVERED_SIZE, GOALS, GOAL_OFFSET, GOAL_SIZE,
+                               PEOPLE, PORTRAIT_SIZE, prepare_theme)
 
 
 def element(parent, tag, text=None, **attributes):
@@ -105,12 +107,24 @@ def burger_model(directory, maze):
     return model
 
 
-def generate_world(source, directory, wall_height=.5, wall_thickness=.05, balls=(), real_time_factor=1.):
+def picture(world, name, pose, mesh, size):
+    model = element(world, 'model', name=name)
+    element(model, 'static', 'true')
+    element(model, 'pose', f'{pose[0]} {pose[1]} {pose[2]} 0 0 0')
+    visual = element(element(model, 'link', name='picture'), 'visual', name='artwork')
+    element(visual, 'cast_shadows', 'false')
+    geometry = element(element(visual, 'geometry'), 'mesh')
+    element(geometry, 'uri', mesh.as_uri())
+    element(geometry, 'scale', f'{size} {size} {size}')
+
+
+def generate_world(source, directory, wall_height=.25, wall_thickness=.05, balls=(), real_time_factor=1.):
     if not math.isfinite(wall_height) or wall_height <= 0:
         raise ValueError('wall_height must be positive')
     maze = load_maze(source)
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
+    theme = prepare_theme(directory)
     sdf = ET.Element('sdf', version='1.8')
     world = element(sdf, 'world', name='maze')
     element(world, 'gravity', '0 0 -9.81')
@@ -141,16 +155,15 @@ def generate_world(source, directory, wall_height=.5, wall_thickness=.05, balls=
         box(link, f'wall_{index}', ((x0 + x1) / 2, (y0 + y1) / 2, wall_height / 2, 0, 0, 0),
             (max(wall_thickness, x1 - x0 + wall_thickness),
              max(wall_thickness, y1 - y0 + wall_thickness), wall_height), '.32 .43 .52 1')
-    locations = [(maze.start, '.2 .75 .35 1')]
-    # RobotWork TARGETS: blue -> (7, 7), red -> (8, 8).
-    target_colors = {(7, 7): '.1 .35 1 1', (8, 8): '1 .15 .1 1'}
-    locations += [(cell, target_colors.get(cell, '.9 .4 .12 1')) for cell in maze.destinations.values()]
-    for index, (cell, color) in enumerate(locations):
+    x, y = maze.cell_center(maze.start)
+    box(link, 'start', (x, y, .003, 0, 0, 0), (.3, .3, .005), '.2 .75 .35 1', collision=False)
+    for name, cell in zip(GOALS, ((7, 7), (8, 8))):
         x, y = maze.cell_center(cell)
-        box(link, f'marker_{index}', (x, y, .003, 0, 0, 0), (.3, .3, .005), color, collision=False)
-    for index, (cell, color) in enumerate(zip(balls, ('.1 .35 1 1', '1 .15 .1 1'))):
+        picture(world, name, (x + GOAL_OFFSET, y, .012), theme / f'{name}.dae', GOAL_SIZE)
+    for name, cell in zip(PEOPLE, balls):
         x, y = maze.cell_center(cell)
-        box(link, f'ball_start_{index}', (x, y, .005, 0, 0, 0), (.12, .12, .005), color, collision=False)
+        picture(world, name, (x, y, .028), theme / f'{name}.dae', PORTRAIT_SIZE)
+        picture(world, name + '_delivered', (x, y, -2.), theme / f'{name}.dae', DELIVERED_SIZE)
     world.append(burger_model(directory, maze))
     ET.indent(sdf)
     path = directory / 'maze.sdf'
@@ -158,8 +171,14 @@ def generate_world(source, directory, wall_height=.5, wall_thickness=.05, balls=
     return path
 
 
-def generate_gui(directory):
-    # Use Gazebo's installed GUI plugins, with a camera framing this 8 m maze.
+def initial_camera_pose(maze=None):
+    extent = maze.grid * maze.cell_size if maze is not None else 8.
+    ox, oy = maze.origin if maze is not None else (0., 0.)
+    return ox + extent / 2, oy + extent / 2, extent * 1.125, 0., math.pi / 2, math.pi / 2
+
+
+def generate_gui(directory, maze=None):
+    # Look straight down at the map centre; world +Y points up on screen.
     template = Path('/usr/share/ignition/ignition-gazebo6/gui/gui.config').read_text()
     template = template[template.index('?>') + 2:]
     root = ET.fromstring('<gui>' + template + '</gui>')
@@ -167,7 +186,7 @@ def generate_gui(directory):
     root.find('window/width').text = '1100'
     root.find('window/height').text = '850'
     root.find('window/dialog_on_exit').text = 'false'
-    root.find("plugin[@filename='MinimalScene']/camera_pose").text = '4 -5 9 0 0.785398 1.570796'
+    root.find("plugin[@filename='MinimalScene']/camera_pose").text = ' '.join(map(str, initial_camera_pose(maze)))
     path = Path(directory) / 'maze_gui.config'
     path.write_text(''.join(ET.tostring(child, encoding='unicode') for child in root))
     return path

@@ -2,6 +2,7 @@
 
 import json
 import math
+from pathlib import Path as FilePath
 import time
 
 from geometry_msgs.msg import PoseStamped, TransformStamped, Twist
@@ -9,6 +10,8 @@ from nav_msgs.msg import Path
 import rclpy
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile
+from ros_gz_interfaces.msg import Entity
+from ros_gz_interfaces.srv import SetEntityPose
 from std_msgs.msg import Int32, String
 from std_srvs.srv import Trigger
 from tf2_msgs.msg import TFMessage
@@ -17,7 +20,9 @@ from visualization_msgs.msg import Marker, MarkerArray
 
 from .discrete_motion import DiscreteMotion, STEP_COSTS
 from .map_tools import load_maze
-from .model_policy import CARRIED, COMMANDS, DELIVERED, GROUND, JsonPolicy
+from .model_policy import COMMANDS, DELIVERED, JsonPolicy
+from .historical_theme import (DELIVERED_SIZE, GOALS, GOAL_OFFSET, GOAL_SIZE,
+                               PEOPLE, PORTRAIT_SIZE, character_pose, scene_poses)
 
 
 class PolicyController(Node):
@@ -27,6 +32,10 @@ class PolicyController(Node):
         self.declare_parameter('model_file', '')
         self.declare_parameter('model_source', '')
         self.declare_parameter('autostart', True)
+        self.declare_parameter('theme_directory', '')
+        self.theme_directory = FilePath(self.get_parameter('theme_directory').value)
+        if not (self.theme_directory / 'qu_yuan.dae').is_file():
+            raise ValueError('Use maze.launch.py to prepare the portrait meshes and textures')
         self.maze = load_maze(self.get_parameter('maze_file').value)
         self.policy = JsonPolicy(self.get_parameter('model_file').value, self.maze)
         self.model_source = self.get_parameter('model_source').value or str(self.policy.path)
@@ -49,6 +58,9 @@ class PolicyController(Node):
         self.markers = self.create_publisher(MarkerArray, '/maze/markers', qos)
         self.paths = self.create_publisher(Path, '/maze/actual_path', qos)
         self.tf = TransformBroadcaster(self)
+        self.scene_client = self.create_client(SetEntityPose, '/world/maze/set_pose')
+        self.scene_futures = {}
+        self.scene_positions = {}
         self.path = Path()
         self.path.header.frame_id = 'map'
         self.create_subscription(TFMessage, '/ground_truth', self.on_pose, 10)
@@ -57,6 +69,7 @@ class PolicyController(Node):
         self.create_timer(.01, self.tick)
         self.create_timer(.2, self.publish_status)
         self.create_timer(.05, self.publish_path)
+        self.create_timer(.05, self.publish_theme)
         self.get_logger().info(f'Loaded Q-table: {self.model_source}; expected {self.expected_actions} actions, '
                                f'{self.expected_steps} Steps; '
                                f'blue={self.policy.balls[0]}, red={self.policy.balls[1]}')
@@ -197,36 +210,58 @@ class PolicyController(Node):
                       state=self.state.key, success=self.state.complete and not self.failed,
                       error=self.failed)
         self.status.publish(String(data=json.dumps(status)))
+
+    def publish_theme(self):
         self.publish_markers()
+        if not self.scene_client.service_is_ready():
+            return
+        poses = scene_poses(self.maze, self.policy.balls, self.policy.targets,
+                            (self.state.blue, self.state.red), self.pose)
+        for name, position in poses.items():
+            future = self.scene_futures.get(name)
+            if future is not None:
+                if not future.done():
+                    continue
+                try:
+                    if not future.result().success:
+                        self.scene_positions.pop(name, None)
+                except Exception as error:
+                    self.scene_positions.pop(name, None)
+                    self.get_logger().warning(f'Gazebo portrait update: {error}', throttle_duration_sec=5.)
+            if self.scene_positions.get(name) == position:
+                continue
+            request = SetEntityPose.Request()
+            request.entity.name, request.entity.type = name, Entity.MODEL
+            request.pose.position.x, request.pose.position.y, request.pose.position.z = map(float, position)
+            request.pose.orientation.w = 1.
+            self.scene_futures[name] = self.scene_client.call_async(request)
+            self.scene_positions[name] = position
 
     def publish_markers(self):
         markers = MarkerArray()
-        for index, (state, start, target, color) in enumerate(zip(
-                (self.state.blue, self.state.red), self.policy.balls, self.policy.targets,
-                ((.1, .35, 1.), (1., .15, .1)))):
-            sphere = Marker()
-            sphere.header.frame_id, sphere.ns, sphere.id = 'map', 'task_balls', index
-            sphere.type, sphere.action = Marker.SPHERE, Marker.ADD
-            sphere.pose.orientation.w = 1.
-            sphere.scale.x = sphere.scale.y = sphere.scale.z = .12
-            sphere.color.r, sphere.color.g, sphere.color.b = color
-            sphere.color.a = 1.
-            if state == CARRIED and self.pose is not None:
-                sphere.pose.position.x, sphere.pose.position.y = self.pose[:2]
-                sphere.pose.position.z = .28
-            else:
-                sphere.pose.position.x, sphere.pose.position.y = self.maze.cell_center(target if state == DELIVERED else start)
-                sphere.pose.position.z = .07
-            markers.markers.append(sphere)
+        for index, (state, start, target) in enumerate(zip(
+                (self.state.blue, self.state.red), self.policy.balls, self.policy.targets)):
+            portrait = Marker()
+            portrait.header.frame_id, portrait.ns, portrait.id = 'map', 'task_people', index
+            portrait.type, portrait.action = Marker.MESH_RESOURCE, Marker.ADD
+            portrait.mesh_resource = (self.theme_directory / f'{PEOPLE[index]}.dae').resolve().as_uri()
+            portrait.mesh_use_embedded_materials = True
+            portrait.pose.orientation.w = 1.
+            portrait.scale.x = portrait.scale.y = portrait.scale.z = DELIVERED_SIZE if state == DELIVERED else PORTRAIT_SIZE
+            portrait.color.r = portrait.color.g = portrait.color.b = portrait.color.a = 1.
+            portrait.pose.position.x, portrait.pose.position.y, portrait.pose.position.z = character_pose(
+                self.maze, start, target, state, self.pose)
+            markers.markers.append(portrait)
             goal = Marker()
             goal.header.frame_id, goal.ns, goal.id = 'map', 'task_targets', index
-            goal.type, goal.action, goal.pose.orientation.w = Marker.CUBE, Marker.ADD, 1.
+            goal.type, goal.action, goal.pose.orientation.w = Marker.MESH_RESOURCE, Marker.ADD, 1.
+            goal.mesh_resource = (self.theme_directory / f'{GOALS[index]}.dae').resolve().as_uri()
+            goal.mesh_use_embedded_materials = True
             goal.pose.position.x, goal.pose.position.y = self.maze.cell_center(target)
-            goal.pose.position.z = .015
-            goal.scale.x = goal.scale.y = .30
-            goal.scale.z = .01
-            goal.color.r, goal.color.g, goal.color.b = color
-            goal.color.a = 1.
+            goal.pose.position.x += GOAL_OFFSET
+            goal.pose.position.z = .012
+            goal.scale.x = goal.scale.y = goal.scale.z = GOAL_SIZE
+            goal.color.r = goal.color.g = goal.color.b = goal.color.a = 1.
             markers.markers.append(goal)
         text = Marker()
         text.header.frame_id, text.ns, text.id = 'map', 'model_status', 0

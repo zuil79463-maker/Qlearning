@@ -126,10 +126,10 @@ def test_world_has_real_collisions_and_upstream_robot_meshes(tmp_path):
         assert Path(mesh.text.removeprefix('file://')).is_file()
     walls = world.find("model[@name='maze_walls']/link")
     assert len(walls.findall('collision')) == len(merged_walls(load_maze(SOURCE))) + 1
-    targets = {}
-    for visual in walls.findall('visual'):
-        if visual.get('name', '').startswith('marker_'):
-            position = tuple(map(float, visual.findtext('pose').split()[:2]))
-            targets[position] = tuple(map(float, visual.findtext('material/diffuse').split()))
-    assert targets[(3.75, 3.75)] == pytest.approx((.1, .35, 1., 1.))
-    assert targets[(4.25, 4.25)] == pytest.approx((1., .15, .1, 1.))
+    for name in ('chu', 'han'):
+        target = world.find(f"model[@name='{name}']")
+        assert target is not None
+        assert not target.findall('.//collision')
+        uri = target.findtext('.//mesh/uri')
+        mesh = Path(uri.removeprefix('file://'))
+        assert mesh.is_file() and mesh.with_suffix('.png').is_file()

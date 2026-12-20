@@ -56,7 +56,7 @@ cd /home/l9zui/Qlearning/ros2_ws
 - 蓝、红球初始位置读取模型的 `config.json`；目标分别是 `(7, 7)` 和 `(8, 8)`。
 
 这是已有坐标状态 Q 表的推理：定位使用仿真实际位姿，激光点云用于 RViz 显示。
-不会把点云直接作为该 Q 表的新输入。搬运按训练中的格子规则模拟，RViz 球标记随拾取和投放状态更新。
+不会把点云直接作为该 Q 表的新输入。接送按训练中的格子规则模拟，人物贴图随接取和送达状态更新。
 缺失 Q 状态、策略循环、地图不兼容或物理动作未到达预期状态时会报错或停止，不会改用 BFS 路线代替模型。
 
 ## RViz 显示
@@ -68,11 +68,17 @@ cd /home/l9zui/Qlearning/ros2_ws
 | Maze | `/map` 占据栅格地图 |
 | TurtleBot3 Burger | 原模型的 URDF、实际 TF 和轮关节状态 |
 | Lidar point cloud | `/scan/points`，红色 PointCloud2 点云 |
-| Model task and step | `/maze/markers`，球、目标及 Step/完成状态 |
+| 屈原·王昭君·楚汉终点 | `/maze/markers`，人物贴图、楚汉字牌及 Step/完成状态 |
 | Actual model trajectory | `/maze/actual_path`，实际执行轨迹 |
 
 轨迹按仿真时间 20 Hz 采样实际位姿并发布，机器人在一格内移动时线尾也实时跟随，
 不再等一个动作完成才更新；静止时不重复累积轨迹点。
+
+Gazebo 与 RViz 复用 `RobotWork/assets/` 中的四张图片：原 `blue` 显示为屈原，
+送达“楚” `(7, 7)`；原 `red` 显示为王昭君，送达“汉” `(8, 8)`。
+人物初始位置由所选模型的 `config.json` 决定。接取后人物图标跟随机器人；送达后人物与字牌并排显示。
+图标按 20 Hz 更新，Gazebo 通过 `/world/maze/set_pose` 同步实际场景实体位置。
+贴图为无碰撞的显示网格，继续使用已有模型和接送规则，无需为主题外观重新训练。
 
 雷达由 Gazebo GPU lidar 实际扫描墙体，每帧 360 个方位采样、5 Hz、最远 8 m。
 它是 TurtleBot3 类型的二维环扫雷达，点云位于一个扫描平面；不是三维体积雷达。
@@ -85,9 +91,10 @@ TF：`map → base_footprint → base_link → base_scan → laser_link`，
 ## 地图与模型来源
 
 `src/maze.yaml` 为原始二维墙体数据，保持不变。启动时生成同一快照对应的三维碰撞墙与二维地图。
-地图为 16×16 格，每格 0.5 m；默认墙高 0.5 m、墙厚 0.05 m。起点为格子 `[0, 0]`，朝北。
-Gazebo 绿色地面为起点；蓝色终点方块为蓝球目标 `(7, 7)`，红色终点方块为红球目标 `(8, 8)`。
-RViz 使用相同颜色的终点方块，蓝/红小标记表示模型的球初始位置。
+地图为 16×16 格，每格 0.5 m；默认墙高 0.25 m、墙厚 0.05 m。起点为格子 `[0, 0]`，朝北。
+Gazebo 初始相机位于地图中心正上方，俯视地图；当前地图中心为世界坐标 `(4, 4)`。
+Gazebo 绿色地面为起点；“楚”“汉”字牌分别为屈原和王昭君的目的地。
+两个人物均使用带透明背景的 PNG 贴图，Gazebo 和 RViz 使用相同素材与位置规则。
 
 ```bash
 ./run_maze.sh wall_height:=0.8
@@ -108,6 +115,7 @@ RViz 使用相同颜色的终点方块，蓝/红小标记表示模型的球初�
 | `/scan` | `sensor_msgs/msg/LaserScan` |
 | `/scan/points` | `sensor_msgs/msg/PointCloud2` |
 | `/ground_truth` | Gazebo 场景实际动态位姿 |
+| `/world/maze/set_pose` | `ros_gz_interfaces/srv/SetEntityPose`，人物图标场景同步 |
 | `/maze/start_model` | `std_srvs/srv/Trigger`，允许开始自动控制 |
 | `/maze/stop_model` | `std_srvs/srv/Trigger`，终止本次任务 |
 
@@ -142,5 +150,8 @@ colcon test-result --verbose
 模型及配置以只读方式加载；真实雷达每帧 360 个扫描采样已转换为 PointCloud2，完整 TF 链和 RViz 显示已确认。
 终端选模、蓝/红终点方块、连续直行及运动中实时更新的轨迹均有验证覆盖。
 `maze_model_01_three_actions/q_table.json` 已用蓝球 `(13, 13)`、红球 `(10, 5)` 训练 100,000 次更新，
-确定性策略以 72 个动作完成两球投放。43 项 ROS 单元测试和 29 项 RobotWork 测试通过。
+确定性策略以 72 个动作完成两球投放。45 项 ROS 单元测试和 29 项 RobotWork 测试通过。
 Gazebo 实跑同样为 72 个动作、72 Step；核验了 20 次独立 90° 转向，无单次 180° 动作。
+
+人物主题已用已有 `maze_3/q_table.json` 实跑验证：68 Step 完成接送，实时 Gazebo 位姿确认
+屈原与王昭君分别送达楚、汉；RViz 的四个带贴图网格及 360 点激光数据均正常。

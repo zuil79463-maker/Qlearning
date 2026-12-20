@@ -9,13 +9,13 @@ from launch import LaunchDescription
 from launch.actions import (DeclareLaunchArgument, EmitEvent, ExecuteProcess, OpaqueFunction,
                             RegisterEventHandler, SetEnvironmentVariable)
 from launch.conditions import IfCondition
-from launch.event_handlers import OnProcessExit, OnShutdown
+from launch.event_handlers import OnProcessExit, OnProcessStart, OnShutdown
 from launch.events import Shutdown
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 import yaml
 
-from maze_bringup.gazebo_world import generate_gui, generate_world
+from maze_bringup.gazebo_world import generate_gui, generate_world, initial_camera_pose
 from maze_bringup.map_tools import export_map, load_maze
 from maze_bringup.model_policy import select_model
 
@@ -39,7 +39,7 @@ def launch_nodes(context):
         world = generate_world(source, directory, wall_height=float(LaunchConfiguration('wall_height').perform(context)),
                                balls=policy.balls, real_time_factor=float(LaunchConfiguration('simulation_speed').perform(context)))
         map_yaml = export_map(source, directory)
-        gui_config = generate_gui(directory)
+        gui_config = generate_gui(directory, load_maze(source))
         bridges = []
         for ros_topic, gz_topic, ros_type, gz_type, direction in [
             ('/clock', '/clock', 'rosgraph_msgs/msg/Clock', 'Clock', 'GZ_TO_ROS'),
@@ -65,6 +65,15 @@ def launch_nodes(context):
     server = ExecuteProcess(cmd=['ign', 'gazebo', '-s', '-r', '-v', '2', str(world)], output='screen')
     gui = ExecuteProcess(cmd=['ign', 'gazebo', '-g', '--gui-config', str(gui_config)],
                          condition=IfCondition(LaunchConfiguration('gui')), output='screen')
+    x, y, height, *_ = initial_camera_pose(load_maze(source))
+    # Wait for the rendered camera: GUI startup can override the XML pose.
+    camera_ready = ExecuteProcess(cmd=[
+        'ign', 'topic', '-e', '-t', '/gui/camera/pose', '-n', '1'], output='log')
+    camera_request = (f'pose: {{ position: {{ x: {x} y: {y} z: {height} }} '
+                      'orientation: { x: -0.5 y: 0.5 z: 0.5 w: 0.5 } }')
+    center_camera = ExecuteProcess(cmd=[
+        'ign', 'service', '-s', '/gui/move_to/pose', '--reqtype', 'ignition.msgs.GUICamera',
+        '--reptype', 'ignition.msgs.Boolean', '--timeout', '10000', '--req', camera_request], output='log')
     share = Path(get_package_share_directory('maze_bringup'))
     rviz = Node(package='rviz2', executable='rviz2', name='rviz2',
                 arguments=['-d', str(share / 'config/maze.rviz')],
@@ -72,6 +81,7 @@ def launch_nodes(context):
                 condition=IfCondition(LaunchConfiguration('rviz')), output='screen')
     controller = Node(package='maze_bringup', executable='maze_policy_controller',
                       parameters=[{'maze_file': str(source), 'model_file': str(model_file),
+                                   'theme_directory': str(directory / 'theme'),
                                    'model_source': str(policy.path), 'use_sim_time': True,
                                    'autostart': LaunchConfiguration('autostart').perform(context).lower() == 'true'}],
                       output='screen')
@@ -79,9 +89,12 @@ def launch_nodes(context):
         EmitEvent(event=Shutdown(reason='Gazebo, RViz, or model controller closed'))])) for process in (server, gui, rviz, controller)]
     return [
         RegisterEventHandler(OnShutdown(on_shutdown=[OpaqueFunction(function=cleanup)])),
+        RegisterEventHandler(OnProcessStart(target_action=gui, on_start=[camera_ready])),
+        RegisterEventHandler(OnProcessExit(target_action=camera_ready, on_exit=[center_camera])),
         *shutdown_handlers,
         server,
         Node(package='ros_gz_bridge', executable='parameter_bridge', name='maze_gazebo_bridge',
+             arguments=['/world/maze/set_pose@ros_gz_interfaces/srv/SetEntityPose'],
              parameters=[{'config_file': str(bridge_file)}], output='screen'),
         controller,
         Node(package='maze_bringup', executable='maze_lidar_points',
@@ -105,7 +118,7 @@ def generate_launch_description():
     workspace = Path(get_package_prefix('maze_bringup')).parent.parent
     return LaunchDescription([
         DeclareLaunchArgument('maze', default_value=str(share / 'config/maze.yaml')),
-        DeclareLaunchArgument('wall_height', default_value='0.5', description='Physical wall height in metres'),
+        DeclareLaunchArgument('wall_height', default_value='0.25', description='Physical wall height in metres'),
         DeclareLaunchArgument('gui', default_value='true', description='Open the Gazebo 3D window'),
         DeclareLaunchArgument('rviz', default_value='true', description='Show the robot, map, and lidar point cloud'),
         DeclareLaunchArgument('model', default_value='', description='Required RobotWork Q-table JSON; run_maze.sh prompts when omitted'),

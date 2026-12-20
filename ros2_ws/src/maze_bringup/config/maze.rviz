@@ -51,7 +51,7 @@ Visualization Manager:
       Position Transformer: XYZ
       Decay Time: 0.2
     - Class: rviz_default_plugins/MarkerArray
-      Name: Model task and step
+      Name: 屈原·王昭君·楚汉终点
       Enabled: true
       Topic:
         Value: /maze/markers

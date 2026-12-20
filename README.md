@@ -62,6 +62,7 @@ rosdep install --from-paths src --ignore-src --rosdistro humble -r -y
 ```
 
 仿真使用开源 TurtleBot3 Burger。前进一格为 0.5 m，左右转 90°，每个动作 Step +1。
+Gazebo 和 RViz 均复用人物图片与“楚”“汉”字牌，接取后人物图标跟随机器人，送达后显示在对应终点旁。
 连续直行保持速度，RViz 显示真实仿真雷达的 `/scan/points` 点云和实时实际轨迹。
 模型定位使用 Gazebo 实际位姿，点云用于显示。地图源文件为 [`ros2_ws/src/maze.yaml`](ros2_ws/src/maze.yaml)。
 

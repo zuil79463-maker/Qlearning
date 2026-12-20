@@ -7,6 +7,8 @@ ament_python_install_package(${PROJECT_NAME})
 install(PROGRAMS scripts/maze_policy_controller scripts/maze_lidar_points scripts/export_maze_map
   DESTINATION lib/${PROJECT_NAME})
 install(DIRECTORY launch config DESTINATION share/${PROJECT_NAME})
+install(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/../../../RobotWork/assets/
+  DESTINATION share/${PROJECT_NAME}/assets FILES_MATCHING PATTERN "*.png")
 # Keep src/maze.yaml as the single editable source of the maze.
 install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/../maze.yaml
   DESTINATION share/${PROJECT_NAME}/config)

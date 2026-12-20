@@ -14,6 +14,7 @@ from maze_bringup.discrete_motion import DiscreteMotion, STEP_COSTS
 from maze_bringup.lidar_points import scan_cloud
 from maze_bringup.map_tools import load_maze
 from maze_bringup.model_policy import COMMANDS, JsonPolicy, PolicyState, select_model
+from maze_bringup.historical_theme import prepare_theme, scene_poses
 
 SOURCE = Path(__file__).resolve().parents[2] / 'maze.yaml'
 RUNS = Path(__file__).resolve().parents[4] / 'RobotWork/runs'
@@ -238,6 +239,59 @@ def test_live_path_follows_feedback_before_action_finishes_and_skips_stale_poses
     PolicyController.publish_path(node)
     assert len(node.path.poses) == 2
     assert node.paths.publish.call_count == 2
+
+
+def test_portrait_markers_and_gazebo_positions_agree_during_carry_and_delivery(policy, tmp_path):
+    from maze_bringup.policy_controller import PolicyController
+    from visualization_msgs.msg import Marker
+
+    node = Mock()
+    node.theme_directory = prepare_theme(tmp_path)
+    node.maze, node.policy = policy.maze, policy
+    node.pose = (1.25, 2.25, 0.)
+    node.motion.step, node.phase = 4, 'RUNNING'
+    for status in (0, 1, 2):
+        node.state = replace(policy.initial, blue=status, red=0)
+        PolicyController.publish_markers(node)
+        markers = node.markers.publish.call_args.args[0].markers
+        portrait = next(m for m in markers if m.ns == 'task_people' and m.id == 0)
+        assert portrait.type == Marker.MESH_RESOURCE and portrait.mesh_use_embedded_materials
+        assert Path(portrait.mesh_resource.removeprefix('file://')).is_file()
+        poses = scene_poses(node.maze, policy.balls, policy.targets, (status, 0), node.pose)
+        position = poses['qu_yuan_delivered' if status == 2 else 'qu_yuan']
+        assert (portrait.pose.position.x, portrait.pose.position.y, portrait.pose.position.z) == pytest.approx(position)
+        goal = next(m for m in markers if m.ns == 'task_targets' and m.id == 0)
+        assert goal.mesh_resource.endswith('/chu.dae')
+        if status == 2:
+            assert portrait.pose.position.x > goal.pose.position.x
+
+
+def test_scene_updates_wait_for_inflight_requests_and_follow_latest_pose(policy):
+    from maze_bringup.policy_controller import PolicyController
+
+    node = Mock()
+    node.maze, node.policy = policy.maze, policy
+    node.state = replace(policy.initial, blue=1, red=0)
+    node.pose = (1., 2., 0.)
+    node.scene_futures, node.scene_positions = {}, {}
+    future = Mock()
+    future.done.return_value = False
+    future.result.return_value.success = True
+    node.scene_client.call_async.return_value = future
+    PolicyController.publish_theme(node)
+    assert node.scene_client.call_async.call_count == 4
+    node.pose = (1.2, 2., 0.)
+    PolicyController.publish_theme(node)
+    assert node.scene_client.call_async.call_count == 4
+    future.done.return_value = True
+    PolicyController.publish_theme(node)
+    assert node.scene_client.call_async.call_count == 5
+    request = node.scene_client.call_async.call_args.args[0]
+    assert request.entity.name == 'qu_yuan'
+    assert request.pose.position.x == pytest.approx(1.2)
+    node.state = replace(node.state, blue=2)
+    PolicyController.publish_theme(node)
+    assert node.scene_client.call_async.call_count == 7
 
 
 def test_laser_points_have_correct_coordinates_and_skip_invalid_ranges():
