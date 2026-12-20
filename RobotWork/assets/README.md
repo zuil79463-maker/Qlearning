@@ -10,6 +10,7 @@
 | `han.png` | “汉”终点，对应原红圈 |
 
 素材由 `artwork.py` 按格子大小缓存缩放。显示名称沿用模型的 `blue` / `red` 数据键。
+ROS 的 `historical_theme.py` 将同一组 PNG 接入 Gazebo 与 RViz 的带贴图网格，并同步人物位置。
 
 ## 生成与编辑提示词
 
