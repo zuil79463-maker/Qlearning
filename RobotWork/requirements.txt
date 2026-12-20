@@ -1,0 +1,8 @@
+# CPU build: train.py explicitly runs DQN on the CPU.
+--extra-index-url https://download.pytorch.org/whl/cpu
+
+numpy==2.2.6
+pygame==2.6.1
+gymnasium==1.4.0
+stable-baselines3==2.9.2
+torch==2.8.0+cpu
